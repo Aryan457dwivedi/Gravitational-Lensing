@@ -440,17 +440,22 @@ export default function BlackHole() {
     let W = 0,
       H = 0,
       animId = 0;
+
+    // ✅ resize reads container size, not window size
     function resize() {
-  const rect = canvas!.parentElement!.getBoundingClientRect();
-  W = rect.width;
-  H = rect.height;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
-  canvas!.width = Math.round(W * dpr);
-  canvas!.height = Math.round(H * dpr);
-  gl!.viewport(0, 0, canvas!.width, canvas!.height);
-}
-    resize();
+      const rect = canvas!.getBoundingClientRect();
+      W = rect.width;
+      H = rect.height;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+      canvas!.width = Math.round(W * dpr);
+      canvas!.height = Math.round(H * dpr);
+      gl!.viewport(0, 0, canvas!.width, canvas!.height);
+    }
+
+    // ✅ defer first resize until DOM is painted
+    requestAnimationFrame(resize);
     window.addEventListener("resize", resize);
+
     const rawTarget = { x: 0.5, y: 0.5 };
     const spring = { x: 0.5, vx: 0, y: 0.5, vy: 0 };
     const fastFollow = { x: 0.5, vx: 0, y: 0.5, vy: 0 };
@@ -467,9 +472,10 @@ export default function BlackHole() {
     let prevX = 0.5,
       prevY = 0.5,
       lastMoveTime = 0;
+
     function onPointer(cx: number, cy: number) {
       const nx = cx / W,
-        ny = 1 - cy / H;
+        ny = cy / H;
       frameVx = nx - prevX;
       frameVy = ny - prevY;
       prevX = nx;
@@ -478,15 +484,48 @@ export default function BlackHole() {
       rawTarget.y = ny;
       lastMoveTime = performance.now();
     }
-    const onMM = (e: MouseEvent) => onPointer(e.clientX, e.clientY);
-    const onTM = (e: TouchEvent) => {
-      e.preventDefault();
-      onPointer(e.touches[0].clientX, e.touches[0].clientY);
+
+    // ✅ only respond when cursor is inside the canvas box
+    const onMM = (e: MouseEvent) => {
+      const rect = canvas!.getBoundingClientRect();
+      if (
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      ) return;
+      onPointer(e.clientX - rect.left, e.clientY - rect.top);
     };
-    const onTS = (e: TouchEvent) => onPointer(e.touches[0].clientX, e.touches[0].clientY);
+
+    const onTM = (e: TouchEvent) => {
+      const rect = canvas!.getBoundingClientRect();
+      const t0 = e.touches[0];
+      if (
+        t0.clientX < rect.left ||
+        t0.clientX > rect.right ||
+        t0.clientY < rect.top ||
+        t0.clientY > rect.bottom
+      ) return;
+      e.preventDefault();
+      onPointer(t0.clientX - rect.left, t0.clientY - rect.top);
+    };
+
+    const onTS = (e: TouchEvent) => {
+      const rect = canvas!.getBoundingClientRect();
+      const t0 = e.touches[0];
+      if (
+        t0.clientX < rect.left ||
+        t0.clientX > rect.right ||
+        t0.clientY < rect.top ||
+        t0.clientY > rect.bottom
+      ) return;
+      onPointer(t0.clientX - rect.left, t0.clientY - rect.top);
+    };
+
     document.addEventListener("mousemove", onMM);
     document.addEventListener("touchmove", onTM, { passive: false });
     document.addEventListener("touchstart", onTS);
+
     function mkShader(type: number, src: string) {
       const s = gl!.createShader(type)!;
       gl!.shaderSource(s, src);
@@ -582,10 +621,12 @@ export default function BlackHole() {
       const idleTarget = 1 - Math.exp(-Math.max(idle - 0.8, 0) * 0.045);
       const easeRate = idleTarget > idleAmt ? 0.012 : 0.06;
       idleAmt += (idleTarget - idleAmt) * (1 - Math.pow(1 - easeRate, rawDt * 60));
+
+      // ✅ use rawTarget so black hole sits exactly under cursor
       gl!.uniform2f(U.res!, canvas!.width, canvas!.height);
       gl!.uniform1f(U.time!, t);
-      gl!.uniform2f(U.bh!, spring.x, spring.y);
-      gl!.uniform2f(U.bhRaw!, fastFollow.x, fastFollow.y);
+      gl!.uniform2f(U.bh!, rawTarget.x, 1.0 - rawTarget.y);
+      gl!.uniform2f(U.bhRaw!, rawTarget.x, 1.0 - rawTarget.y);
       gl!.uniform1f(U.speed!, Math.min(energyEnv, 1));
       gl!.uniform2f(U.vel!, smoothVx, smoothVy);
       gl!.uniform1f(U.energy!, Math.min(energyEnv, 1));
@@ -608,85 +649,85 @@ export default function BlackHole() {
     };
   }, []);
   return (
-  <div
-    style={{
-      display: "flex",
-      justifyContent: "center",
-      alignItems: "center",
-      width: "100vw",
-      height: "100vh",
-      background: "#000",
-    }}
-  >
-    <main
+    <div
       style={{
-        width: 720,
-        height: 500,
-        position: "relative",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        width: "100vw",
+        height: "100vh",
         background: "#000",
-        overflow: "hidden",
-        cursor: "none",
-        borderRadius: 16,
-        border: "1px solid rgba(110,138,255,0.15)",
-        boxShadow: "0 0 60px rgba(80,60,200,0.3)",
       }}
     >
-      <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
-      <div
+      <main
         style={{
-          position: "absolute",
-          bottom: 28,
-          left: "50%",
-          transform: "translateX(-50%)",
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: 8,
-          pointerEvents: "none",
-          userSelect: "none",
+          width: 720,
+          height: 500,
+          position: "relative",
+          background: "#000",
+          overflow: "hidden",
+          cursor: "none",
+          borderRadius: 16,
+          border: "1px solid rgba(110,138,255,0.15)",
+          boxShadow: "0 0 60px rgba(80,60,200,0.3)",
         }}
       >
+        <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
         <div
           style={{
-            width: 1,
-            height: 20,
-            background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.06))",
-          }}
-        />
-        <div
-          style={{
-            fontFamily: "'Courier New',monospace",
-            fontSize: 7,
-            letterSpacing: "0.58em",
-            color: "rgba(110,138,255,0.07)",
-            textTransform: "uppercase",
-            whiteSpace: "nowrap",
+            position: "absolute",
+            bottom: 28,
+            left: "50%",
+            transform: "translateX(-50%)",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 8,
+            pointerEvents: "none",
+            userSelect: "none",
           }}
         >
-          Gravitational Lensing · M87* · 6.5 × 10⁹ M☉
+          <div
+            style={{
+              width: 1,
+              height: 20,
+              background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.06))",
+            }}
+          />
+          <div
+            style={{
+              fontFamily: "'Courier New',monospace",
+              fontSize: 7,
+              letterSpacing: "0.58em",
+              color: "rgba(110,138,255,0.07)",
+              textTransform: "uppercase",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Gravitational Lensing · M87* · 6.5 × 10⁹ M☉
+          </div>
         </div>
-      </div>
-      <div
-        style={{
-          position: "absolute",
-          top: 24,
-          left: 28,
-          fontFamily: "'Courier New',monospace",
-          fontSize: 7,
-          letterSpacing: "0.28em",
-          color: "rgba(120,88,255,0.07)",
-          textTransform: "uppercase",
-          pointerEvents: "none",
-          lineHeight: 2.2,
-        }}
-      >
-        <div>Schwarzschild · Kerr Metric</div>
-        <div style={{ color: "rgba(195,130,60,0.06)" }}>Accretion · Keplerian</div>
-        <div>Frame Dragging · On</div>
-        <div style={{ color: "rgba(90,130,255,0.06)" }}>Photon Sphere · 1.5 Rs</div>
-        <div style={{ color: "rgba(160,100,60,0.06)" }}>ISCO · 3 Rs</div>
-      </div>
-    </main>
-  </div>
-);
+        <div
+          style={{
+            position: "absolute",
+            top: 24,
+            left: 28,
+            fontFamily: "'Courier New',monospace",
+            fontSize: 7,
+            letterSpacing: "0.28em",
+            color: "rgba(120,88,255,0.07)",
+            textTransform: "uppercase",
+            pointerEvents: "none",
+            lineHeight: 2.2,
+          }}
+        >
+          <div>Schwarzschild · Kerr Metric</div>
+          <div style={{ color: "rgba(195,130,60,0.06)" }}>Accretion · Keplerian</div>
+          <div>Frame Dragging · On</div>
+          <div style={{ color: "rgba(90,130,255,0.06)" }}>Photon Sphere · 1.5 Rs</div>
+          <div style={{ color: "rgba(160,100,60,0.06)" }}>ISCO · 3 Rs</div>
+        </div>
+      </main>
+    </div>
+  );
 }
