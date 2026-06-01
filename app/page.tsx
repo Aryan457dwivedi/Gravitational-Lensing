@@ -441,13 +441,14 @@ export default function BlackHole() {
       H = 0,
       animId = 0;
     function resize() {
-      W = window.innerWidth;
-      H = window.innerHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
-      canvas!.width = Math.round(W * dpr);
-      canvas!.height = Math.round(H * dpr);
-      gl!.viewport(0, 0, canvas!.width, canvas!.height);
-    }
+  const rect = canvas!.parentElement!.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+  canvas!.width = Math.round(W * dpr);
+  canvas!.height = Math.round(H * dpr);
+  gl!.viewport(0, 0, canvas!.width, canvas!.height);
+}
     resize();
     window.addEventListener("resize", resize);
     const rawTarget = { x: 0.5, y: 0.5 };
@@ -607,21 +608,33 @@ export default function BlackHole() {
     };
   }, []);
   return (
+  <div
+    style={{
+      display: "flex",
+      justifyContent: "center",
+      alignItems: "center",
+      width: "100vw",
+      height: "100vh",
+      background: "#000",
+    }}
+  >
     <main
       style={{
-        margin: 0,
-        padding: 0,
-        width: "100vw",
-        height: "100vh",
+        width: 720,
+        height: 500,
+        position: "relative",
         background: "#000",
         overflow: "hidden",
         cursor: "none",
+        borderRadius: 16,
+        border: "1px solid rgba(110,138,255,0.15)",
+        boxShadow: "0 0 60px rgba(80,60,200,0.3)",
       }}
     >
       <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
       <div
         style={{
-          position: "fixed",
+          position: "absolute",
           bottom: 28,
           left: "50%",
           transform: "translateX(-50%)",
@@ -655,7 +668,7 @@ export default function BlackHole() {
       </div>
       <div
         style={{
-          position: "fixed",
+          position: "absolute",
           top: 24,
           left: 28,
           fontFamily: "'Courier New',monospace",
@@ -674,5 +687,6 @@ export default function BlackHole() {
         <div style={{ color: "rgba(160,100,60,0.06)" }}>ISCO · 3 Rs</div>
       </div>
     </main>
-  );
+  </div>
+);
 }
