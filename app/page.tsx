@@ -809,9 +809,7 @@ export default function BlackHole() {
             background: "#000",
             overflow: "hidden",
             cursor: "none",
-            borderRadius: 16,
-            border: "1px solid rgba(110,138,255,0.15)",
-            boxShadow: "0 0 60px rgba(80,60,200,0.3)",
+
             pointerEvents: "auto",
           }}
         >
