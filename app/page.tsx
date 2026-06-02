@@ -1,6 +1,189 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+
+// ── Dot Matrix Background ─────────────────────────────────────────────────────
+function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let W = 0, H = 0, dots: any[] = [];
+    let mx = -9999, my = -9999, pmx = -9999, pmy = -9999;
+    let offscreen: HTMLCanvasElement, offCtx: CanvasRenderingContext2D;
+    let animId = 0;
+
+    const SPACING = 18, DOT_R = 1.0, BASE_OPA = 0.12, ACTIVE_OPA = 0.95;
+    const REPEL_DIST = 160, REPEL_FORCE = 70, COLOR_DIST = 200;
+    const MOVE_SPD = 0.016, RETURN_SPD = 0.013;
+
+    const BLOBS = [
+      { fx: 0.08, fy: 0.92, r: 0.48, rgb: [130, 90, 255] },
+      { fx: 0.32, fy: 1.05, r: 0.52, rgb: [80, 110, 255] },
+      { fx: 0.55, fy: 1.05, r: 0.52, rgb: [60, 140, 245] },
+      { fx: 0.78, fy: 0.90, r: 0.48, rgb: [40, 190, 200] },
+      { fx: 0.95, fy: 0.72, r: 0.38, rgb: [30, 210, 180] },
+      { fx: 0.15, fy: 0.72, r: 0.36, rgb: [160, 70, 255] },
+    ];
+
+    function buildAurora() {
+      offscreen = document.createElement("canvas");
+      offscreen.width = W; offscreen.height = H;
+      offCtx = offscreen.getContext("2d")!;
+      offCtx.fillStyle = "#000";
+      offCtx.fillRect(0, 0, W, H);
+      for (const bl of BLOBS) {
+        const cx = bl.fx * W, cy = bl.fy * H;
+        const rad = bl.r * Math.max(W, H);
+        const gr = offCtx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        const [r, g, b] = bl.rgb;
+        gr.addColorStop(0,   `rgba(${r},${g},${b},0.85)`);
+        gr.addColorStop(0.5, `rgba(${r},${g},${b},0.35)`);
+        gr.addColorStop(1,   `rgba(${r},${g},${b},0)`);
+        offCtx.fillStyle = gr;
+        offCtx.globalCompositeOperation = "lighter";
+        offCtx.fillRect(0, 0, W, H);
+      }
+      offCtx.globalCompositeOperation = "source-over";
+    }
+
+    function buildGrid() {
+      dots = [];
+      const cols = Math.ceil(W / SPACING) + 1;
+      const rows = Math.ceil(H / SPACING) + 1;
+      const ox = (W % SPACING) / 2;
+      const oy = (H % SPACING) / 2;
+      const imgData = offCtx.getImageData(0, 0, W, H);
+      const pw = imgData.width;
+      for (let i = 0; i < cols; i++) {
+        for (let j = 0; j < rows; j++) {
+          const x = ox + i * SPACING;
+          const y = oy + j * SPACING;
+          const px = Math.min(Math.floor(x), W - 1);
+          const py = Math.min(Math.floor(y), H - 1);
+          const id = (py * pw + px) * 4;
+          dots.push({
+            ox: x, oy: y, cx: x, cy: y, tx: x, ty: y,
+            r: imgData.data[id],
+            g: imgData.data[id + 1],
+            b: imgData.data[id + 2],
+          });
+        }
+      }
+    }
+
+    function setup() {
+      W = window.innerWidth;
+      H = window.innerHeight;
+      const dpr = window.devicePixelRatio || 1;
+      canvas!.width = W * dpr;
+      canvas!.height = H * dpr;
+      ctx!.scale(dpr, dpr);
+      buildAurora();
+      buildGrid();
+    }
+
+    function smoothStep(t: number) { return t * t * (3 - 2 * t); }
+
+    function draw() {
+      ctx!.fillStyle = "#000";
+      ctx!.fillRect(0, 0, W, H);
+
+      const vx = mx - pmx, vy = my - pmy;
+      const vlen = Math.sqrt(vx * vx + vy * vy);
+      const ndx = vlen > 0.5 ? vx / vlen : 0;
+      const ndy = vlen > 0.5 ? vy / vlen : 0;
+      const moving = vlen > 0.5;
+
+      for (const d of dots) {
+        const dox = d.ox - mx, doy = d.oy - my;
+        const distO = Math.sqrt(dox * dox + doy * doy);
+
+        if (distO < REPEL_DIST && distO > 0.01) {
+          const proximity = smoothStep(1 - distO / REPEL_DIST);
+          let pushX, pushY;
+          if (moving) {
+            const dotToCursorX = -dox / distO, dotToCursorY = -doy / distO;
+            const alignment = dotToCursorX * ndx + dotToCursorY * ndy;
+            const ahead = Math.max(0, alignment);
+            const blendX = (dox / distO) * (1 - ahead * 0.6) + (-ndx) * (ahead * 0.6);
+            const blendY = (doy / distO) * (1 - ahead * 0.6) + (-ndy) * (ahead * 0.6);
+            pushX = blendX * REPEL_FORCE * proximity;
+            pushY = blendY * REPEL_FORCE * proximity;
+          } else {
+            pushX = (dox / distO) * REPEL_FORCE * proximity * 0.3;
+            pushY = (doy / distO) * REPEL_FORCE * proximity * 0.3;
+          }
+          d.tx = d.ox + pushX;
+          d.ty = d.oy + pushY;
+        } else {
+          d.tx = d.ox;
+          d.ty = d.oy;
+        }
+
+        const toOrigin = Math.abs(d.tx - d.ox) < 0.1 && Math.abs(d.ty - d.oy) < 0.1;
+        const spd = toOrigin ? RETURN_SPD : MOVE_SPD;
+        d.cx += (d.tx - d.cx) * spd;
+        d.cy += (d.ty - d.cy) * spd;
+
+        const dcx = mx - d.cx, dcy = my - d.cy;
+        const distC = Math.sqrt(dcx * dcx + dcy * dcy);
+        const t = Math.max(0, 1 - distC / COLOR_DIST);
+        const factor = smoothStep(t);
+        const opacity = BASE_OPA + factor * (ACTIVE_OPA - BASE_OPA);
+
+        let fr, fg, fb;
+        if (factor > 0.001 && (d.r > 8 || d.g > 8 || d.b > 8)) {
+          const blend = Math.pow(factor, 0.6);
+          fr = Math.round(255 * (1 - blend) + d.r * blend);
+          fg = Math.round(255 * (1 - blend) + d.g * blend);
+          fb = Math.round(255 * (1 - blend) + d.b * blend);
+        } else {
+          fr = fg = fb = 255;
+        }
+
+        ctx!.beginPath();
+        ctx!.arc(d.cx, d.cy, DOT_R, 0, Math.PI * 2);
+        ctx!.fillStyle = `rgba(${fr},${fg},${fb},${opacity})`;
+        ctx!.fill();
+      }
+
+      pmx = mx; pmy = my;
+      animId = requestAnimationFrame(draw);
+    }
+
+    const onMM = (e: MouseEvent) => { mx = e.clientX; my = e.clientY; };
+    const onML = () => { mx = -9999; my = -9999; };
+    const onTM = (e: TouchEvent) => {
+      e.preventDefault();
+      mx = e.touches[0].clientX;
+      my = e.touches[0].clientY;
+    };
+    const onTE = () => { mx = -9999; my = -9999; };
+
+    window.addEventListener("mousemove", onMM);
+    window.addEventListener("mouseleave", onML);
+    window.addEventListener("touchmove", onTM, { passive: false });
+    window.addEventListener("touchend", onTE);
+    window.addEventListener("resize", setup);
+
+    setup();
+    draw();
+
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener("mousemove", onMM);
+      window.removeEventListener("mouseleave", onML);
+      window.removeEventListener("touchmove", onTM);
+      window.removeEventListener("touchend", onTE);
+      window.removeEventListener("resize", setup);
+    };
+  }, []);
+}
+
+// ── Black Hole Shaders ────────────────────────────────────────────────────────
 const VS = `#version 300 es
 precision highp float;
 in vec2 a_pos;
@@ -411,6 +594,7 @@ void main(){
   col*=voidMask;
   fragColor=vec4(col,1.);
 }`;
+
 function criticalSpring(pos: number, vel: number, target: number, omega: number, dt: number) {
   const d = pos - target;
   const e = Math.exp(-omega * dt);
@@ -422,10 +606,16 @@ function criticalSpring(pos: number, vel: number, target: number, omega: number,
 function ema(cur: number, tgt: number, alpha: number, dt: number) {
   return cur + (tgt - cur) * (1 - Math.pow(1 - alpha, dt * 60));
 }
+
+// ── Main Page ─────────────────────────────────────────────────────────────────
 export default function BlackHole() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bhCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useDotMatrix(dotCanvasRef);
+
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = bhCanvasRef.current;
     if (!canvas) return;
     const gl = canvas.getContext("webgl2", {
       antialias: false,
@@ -433,15 +623,10 @@ export default function BlackHole() {
       powerPreference: "high-performance",
       preserveDrawingBuffer: false,
     });
-    if (!gl) {
-      console.warn("WebGL2 not supported");
-      return;
-    }
-    let W = 0,
-      H = 0,
-      animId = 0;
+    if (!gl) { console.warn("WebGL2 not supported"); return; }
 
-    // ✅ resize reads container size, not window size
+    let W = 0, H = 0, animId = 0;
+
     function resize() {
       const rect = canvas!.getBoundingClientRect();
       W = rect.width;
@@ -451,74 +636,45 @@ export default function BlackHole() {
       canvas!.height = Math.round(H * dpr);
       gl!.viewport(0, 0, canvas!.width, canvas!.height);
     }
-
-    // ✅ defer first resize until DOM is painted
     requestAnimationFrame(resize);
     window.addEventListener("resize", resize);
 
     const rawTarget = { x: 0.5, y: 0.5 };
     const spring = { x: 0.5, vx: 0, y: 0.5, vy: 0 };
     const fastFollow = { x: 0.5, vx: 0, y: 0.5, vy: 0 };
-    const POS_OMEGA = 7.4,
-      FAST_OMEGA = 12.5;
-    let frameVx = 0,
-      frameVy = 0,
-      smoothVx = 0,
-      smoothVy = 0;
-    let energyEnv = 0,
-      accelImpulse = 0,
-      prevSpeed = 0,
-      idleAmt = 0;
-    let prevX = 0.5,
-      prevY = 0.5,
-      lastMoveTime = 0;
+    const POS_OMEGA = 7.4, FAST_OMEGA = 12.5;
+    let frameVx = 0, frameVy = 0, smoothVx = 0, smoothVy = 0;
+    let energyEnv = 0, accelImpulse = 0, prevSpeed = 0, idleAmt = 0;
+    let prevX = 0.5, prevY = 0.5, lastMoveTime = 0;
 
     function onPointer(cx: number, cy: number) {
-      const nx = cx / W,
-        ny = cy / H;
+      const nx = cx / W, ny = cy / H;
       frameVx = nx - prevX;
       frameVy = ny - prevY;
-      prevX = nx;
-      prevY = ny;
-      rawTarget.x = nx;
-      rawTarget.y = ny;
+      prevX = nx; prevY = ny;
+      rawTarget.x = nx; rawTarget.y = ny;
       lastMoveTime = performance.now();
     }
 
-    // ✅ only respond when cursor is inside the canvas box
     const onMM = (e: MouseEvent) => {
       const rect = canvas!.getBoundingClientRect();
-      if (
-        e.clientX < rect.left ||
-        e.clientX > rect.right ||
-        e.clientY < rect.top ||
-        e.clientY > rect.bottom
-      ) return;
+      if (e.clientX < rect.left || e.clientX > rect.right ||
+          e.clientY < rect.top  || e.clientY > rect.bottom) return;
       onPointer(e.clientX - rect.left, e.clientY - rect.top);
     };
-
     const onTM = (e: TouchEvent) => {
       const rect = canvas!.getBoundingClientRect();
       const t0 = e.touches[0];
-      if (
-        t0.clientX < rect.left ||
-        t0.clientX > rect.right ||
-        t0.clientY < rect.top ||
-        t0.clientY > rect.bottom
-      ) return;
+      if (t0.clientX < rect.left || t0.clientX > rect.right ||
+          t0.clientY < rect.top  || t0.clientY > rect.bottom) return;
       e.preventDefault();
       onPointer(t0.clientX - rect.left, t0.clientY - rect.top);
     };
-
     const onTS = (e: TouchEvent) => {
       const rect = canvas!.getBoundingClientRect();
       const t0 = e.touches[0];
-      if (
-        t0.clientX < rect.left ||
-        t0.clientX > rect.right ||
-        t0.clientY < rect.top ||
-        t0.clientY > rect.bottom
-      ) return;
+      if (t0.clientX < rect.left || t0.clientX > rect.right ||
+          t0.clientY < rect.top  || t0.clientY > rect.bottom) return;
       onPointer(t0.clientX - rect.left, t0.clientY - rect.top);
     };
 
@@ -528,8 +684,7 @@ export default function BlackHole() {
 
     function mkShader(type: number, src: string) {
       const s = gl!.createShader(type)!;
-      gl!.shaderSource(s, src);
-      gl!.compileShader(s);
+      gl!.shaderSource(s, src); gl!.compileShader(s);
       if (!gl!.getShaderParameter(s, gl!.COMPILE_STATUS))
         throw new Error(gl!.getShaderInfoLog(s) || "shader");
       return s;
@@ -542,76 +697,46 @@ export default function BlackHole() {
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
         throw new Error(gl.getProgramInfoLog(prog) || "link");
-    } catch (e) {
-      console.error("Shader:", e);
-      return;
-    }
+    } catch (e) { console.error("Shader:", e); return; }
+
     gl.useProgram(prog);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
     const ap = gl.getAttribLocation(prog, "a_pos");
     gl.enableVertexAttribArray(ap);
     gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
+
     const U: Record<string, WebGLUniformLocation | null> = {};
-    for (const n of [
-      "res",
-      "time",
-      "bh",
-      "bhRaw",
-      "speed",
-      "vel",
-      "energy",
-      "accel",
-      "breath",
-      "mass",
-      "idle",
-    ])
+    for (const n of ["res","time","bh","bhRaw","speed","vel","energy","accel","breath","mass","idle"])
       U[n] = gl.getUniformLocation(prog, "u_" + n);
+
     const t0 = performance.now();
     let prevFrameTime = t0;
+
     function loop() {
       const now = performance.now();
       const rawDt = Math.min((now - prevFrameTime) / 1000, 0.033);
       prevFrameTime = now;
       const t = (now - t0) / 1000;
-      const SUBSTEPS = 6;
-      const sub = rawDt / SUBSTEPS;
+      const SUBSTEPS = 6, sub = rawDt / SUBSTEPS;
       for (let i = 0; i < SUBSTEPS; i++) {
         const LOOK = 0.012;
         const predX = rawTarget.x + smoothVx * LOOK * 60;
         const predY = rawTarget.y + smoothVy * LOOK * 60;
         let _s;
-        _s = criticalSpring(spring.x, spring.vx, predX, POS_OMEGA, sub);
-        spring.x = _s.p;
-        spring.vx = _s.v;
-        _s = criticalSpring(spring.y, spring.vy, predY, POS_OMEGA, sub);
-        spring.y = _s.p;
-        spring.vy = _s.v;
-        _s = criticalSpring(fastFollow.x, fastFollow.vx, rawTarget.x, FAST_OMEGA, sub);
-        fastFollow.x = _s.p;
-        fastFollow.vx = _s.v;
-        _s = criticalSpring(fastFollow.y, fastFollow.vy, rawTarget.y, FAST_OMEGA, sub);
-        fastFollow.y = _s.p;
-        fastFollow.vy = _s.v;
+        _s = criticalSpring(spring.x, spring.vx, predX, POS_OMEGA, sub); spring.x = _s.p; spring.vx = _s.v;
+        _s = criticalSpring(spring.y, spring.vy, predY, POS_OMEGA, sub); spring.y = _s.p; spring.vy = _s.v;
+        _s = criticalSpring(fastFollow.x, fastFollow.vx, rawTarget.x, FAST_OMEGA, sub); fastFollow.x = _s.p; fastFollow.vx = _s.v;
+        _s = criticalSpring(fastFollow.y, fastFollow.vy, rawTarget.y, FAST_OMEGA, sub); fastFollow.y = _s.p; fastFollow.vy = _s.v;
       }
       smoothVx = ema(smoothVx, frameVx, 0.30, rawDt);
       smoothVy = ema(smoothVy, frameVy, 0.30, rawDt);
       const curSpeed = Math.hypot(frameVx, frameVy);
-      accelImpulse = ema(
-        accelImpulse,
-        Math.min(Math.max(curSpeed - prevSpeed, 0) * 36, 1),
-        0.52,
-        rawDt,
-      );
+      accelImpulse = ema(accelImpulse, Math.min(Math.max(curSpeed - prevSpeed, 0) * 36, 1), 0.52, rawDt);
       accelImpulse *= Math.pow(0.72, rawDt * 60);
       prevSpeed = curSpeed;
-      energyEnv = ema(
-        energyEnv,
-        Math.min(curSpeed * 34, 1),
-        curSpeed > 0.0002 ? 0.46 : 0.055,
-        rawDt,
-      );
+      energyEnv = ema(energyEnv, Math.min(curSpeed * 34, 1), curSpeed > 0.0002 ? 0.46 : 0.055, rawDt);
       energyEnv *= Math.pow(0.966, rawDt * 60);
       frameVx *= Math.pow(0.62, rawDt * 60);
       frameVy *= Math.pow(0.62, rawDt * 60);
@@ -622,7 +747,6 @@ export default function BlackHole() {
       const easeRate = idleTarget > idleAmt ? 0.012 : 0.06;
       idleAmt += (idleTarget - idleAmt) * (1 - Math.pow(1 - easeRate, rawDt * 60));
 
-      // ✅ use rawTarget so black hole sits exactly under cursor
       gl!.uniform2f(U.res!, canvas!.width, canvas!.height);
       gl!.uniform1f(U.time!, t);
       gl!.uniform2f(U.bh!, rawTarget.x, 1.0 - rawTarget.y);
@@ -638,6 +762,7 @@ export default function BlackHole() {
       animId = requestAnimationFrame(loop);
     }
     loop();
+
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener("resize", resize);
@@ -648,86 +773,90 @@ export default function BlackHole() {
       gl.deleteBuffer(buf);
     };
   }, []);
+
   return (
-    <div
-      style={{
-        display: "flex",
-        justifyContent: "center",
-        alignItems: "center",
-        width: "100vw",
-        height: "100vh",
-        background: "#000",
-      }}
-    >
-      <main
+    <>
+      {/* Dot matrix fills the full page background */}
+      <canvas
+        ref={dotCanvasRef}
         style={{
-          width: 720,
-          height: 500,
-          position: "relative",
-          background: "#000",
-          overflow: "hidden",
-          cursor: "none",
-          borderRadius: 16,
-          border: "1px solid rgba(110,138,255,0.15)",
-          boxShadow: "0 0 60px rgba(80,60,200,0.3)",
+          position: "fixed",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          display: "block",
+          zIndex: 0,
+        }}
+      />
+
+      {/* Black hole window centered on top */}
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "center",
+          zIndex: 1,
+          pointerEvents: "none",
         }}
       >
-        <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
-        <div
+        <main
           style={{
-            position: "absolute",
-            bottom: 28,
-            left: "50%",
-            transform: "translateX(-50%)",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: 8,
-            pointerEvents: "none",
-            userSelect: "none",
+            width: 720,
+            height: 500,
+            position: "relative",
+            background: "#000",
+            overflow: "hidden",
+            cursor: "none",
+            borderRadius: 16,
+            border: "1px solid rgba(110,138,255,0.15)",
+            boxShadow: "0 0 60px rgba(80,60,200,0.3)",
+            pointerEvents: "auto",
           }}
         >
+          <canvas ref={bhCanvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
           <div
             style={{
-              width: 1,
-              height: 20,
-              background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.06))",
-            }}
-          />
-          <div
-            style={{
-              fontFamily: "'Courier New',monospace",
-              fontSize: 7,
-              letterSpacing: "0.58em",
-              color: "rgba(110,138,255,0.07)",
-              textTransform: "uppercase",
-              whiteSpace: "nowrap",
+              position: "absolute",
+              bottom: 28,
+              left: "50%",
+              transform: "translateX(-50%)",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 8,
+              pointerEvents: "none",
+              userSelect: "none",
             }}
           >
-            Gravitational Lensing · M87* · 6.5 × 10⁹ M☉
+            <div style={{ width: 1, height: 20, background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.06))" }} />
+            <div style={{ fontFamily: "'Courier New',monospace", fontSize: 7, letterSpacing: "0.58em", color: "rgba(110,138,255,0.07)", textTransform: "uppercase", whiteSpace: "nowrap" }}>
+              Gravitational Lensing · M87* · 6.5 × 10⁹ M☉
+            </div>
           </div>
-        </div>
-        <div
-          style={{
-            position: "absolute",
-            top: 24,
-            left: 28,
-            fontFamily: "'Courier New',monospace",
-            fontSize: 7,
-            letterSpacing: "0.28em",
-            color: "rgba(120,88,255,0.07)",
-            textTransform: "uppercase",
-            pointerEvents: "none",
-            lineHeight: 2.2,
-          }}
-        >
-          <div>Schwarzschild · Kerr Metric</div>
-          <div style={{ color: "rgba(195,130,60,0.06)" }}>Accretion · Keplerian</div>
-          <div>Frame Dragging · On</div>
-          <div style={{ color: "rgba(90,130,255,0.06)" }}>Photon Sphere · 1.5 Rs</div>
-          <div style={{ color: "rgba(160,100,60,0.06)" }}>ISCO · 3 Rs</div>
-        </div>
-      </main>
-    </div>
+          <div
+            style={{
+              position: "absolute",
+              top: 24,
+              left: 28,
+              fontFamily: "'Courier New',monospace",
+              fontSize: 7,
+              letterSpacing: "0.28em",
+              color: "rgba(120,88,255,0.07)",
+              textTransform: "uppercase",
+              pointerEvents: "none",
+              lineHeight: 2.2,
+            }}
+          >
+            <div>Schwarzschild · Kerr Metric</div>
+            <div style={{ color: "rgba(195,130,60,0.06)" }}>Accretion · Keplerian</div>
+            <div>Frame Dragging · On</div>
+            <div style={{ color: "rgba(90,130,255,0.06)" }}>Photon Sphere · 1.5 Rs</div>
+            <div style={{ color: "rgba(160,100,60,0.06)" }}>ISCO · 3 Rs</div>
+          </div>
+        </main>
+      </div>
+    </>
   );
 }
