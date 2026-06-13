@@ -1,5 +1,17 @@
-"use client";
+import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Black Hole · Gravitational Lensing" },
+      { name: "description", content: "Real-time WebGL gravitational lensing visualization." },
+      { property: "og:title", content: "Black Hole · Gravitational Lensing" },
+      { property: "og:description", content: "Real-time WebGL gravitational lensing visualization." },
+    ],
+  }),
+  component: BlackHole,
+});
 
 // ── Dot Matrix Background ─────────────────────────────────────────────────────
 function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
@@ -79,6 +91,7 @@ function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
       const dpr = window.devicePixelRatio || 1;
       canvas!.width = W * dpr;
       canvas!.height = H * dpr;
+      ctx!.setTransform(1, 0, 0, 1, 0, 0);
       ctx!.scale(dpr, dpr);
       buildAurora();
       buildGrid();
@@ -89,7 +102,6 @@ function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
     function draw() {
       ctx!.fillStyle = "#000";
       ctx!.fillRect(0, 0, W, H);
-
       const vx = mx - pmx, vy = my - pmy;
       const vlen = Math.sqrt(vx * vx + vy * vy);
       const ndx = vlen > 0.5 ? vx / vlen : 0;
@@ -120,7 +132,6 @@ function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
           d.tx = d.ox;
           d.ty = d.oy;
         }
-
         const toOrigin = Math.abs(d.tx - d.ox) < 0.1 && Math.abs(d.ty - d.oy) < 0.1;
         const spd = toOrigin ? RETURN_SPD : MOVE_SPD;
         d.cx += (d.tx - d.cx) * spd;
@@ -147,7 +158,6 @@ function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
         ctx!.fillStyle = `rgba(${fr},${fg},${fb},${opacity})`;
         ctx!.fill();
       }
-
       pmx = mx; pmy = my;
       animId = requestAnimationFrame(draw);
     }
@@ -178,10 +188,10 @@ function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
       window.removeEventListener("touchend", onTE);
       window.removeEventListener("resize", setup);
     };
-  }, []);
+  }, [canvasRef]);
 }
 
-// ── Black Hole Shader (Pure Lens) ─────────────────────────────────────────────
+// ── Black Hole Shaders ────────────────────────────────────────────────────────
 const VS = `#version 300 es
 precision highp float;
 in vec2 a_pos;
@@ -190,136 +200,140 @@ void main(){ gl_Position = vec4(a_pos, 0., 1.); }`;
 const FS = `#version 300 es
 precision highp float;
 out vec4 fragColor;
-uniform vec2 u_res;
+uniform vec2  u_res;
 uniform float u_time;
 #define TAU 6.28318530718
 
-const float HOLE_RADIUS = 0.072;
-const float LENS_STRENGTH = 1.85;
+const float HOLE_RADIUS   = 0.085;
+const float LENS_STRENGTH = 0.345;
+const float DRIFT_SPEED   = 1.0;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
   p += dot(p, p + 34.23);
   return fract(p.x * p.y);
 }
+float h1f(float n) { return fract(sin(n) * 43758.5453); }
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i),            hash21(i + vec2(1,0)), f.x),
+    mix(hash21(i+vec2(0,1)),  hash21(i + vec2(1,1)), f.x),
+    f.y);
+}
+
 vec2 mirrorUV(vec2 u) { return 1.0 - abs(1.0 - mod(u, 2.0)); }
 
-// Terminal-style background
-vec3 background(vec2 uv) {
-  vec3 col = vec3(0.004, 0.006, 0.009);
+vec3 starCell(vec2 uv, float sc, float thr, float seed) {
+  vec2 cell = floor(uv * sc);
+  vec2 lc   = fract(uv * sc) - 0.5;
+  float b   = hash21(cell + seed);
+  if (b < thr) return vec3(0.0);
+  vec2  d    = lc - (vec2(hash21(cell + seed*0.31), hash21(cell + seed*0.57)) - 0.5) * 0.7;
+  float dist = length(d);
+  float sz   = 0.001 + pow(b, 5.0) * 0.012;
+  float lum  = pow(max(h1f(b * 7.31 + 0.1), 0.001), -1.0/1.35) * 0.022;
+  vec3  tint = b > 0.97 ? vec3(0.78, 0.88, 1.00)
+             : b > 0.94 ? vec3(0.96, 0.97, 1.00)
+             :             vec3(1.00, 0.95, 0.85);
+  float core  = exp(-dist*dist / (sz*sz*0.18) * 32.0) * lum * 32.0;
+  float bloom = exp(-dist*dist / (sz*sz * 6.0)) * lum * 0.85;
+  float tw = 0.90 + 0.07*sin(u_time*1.3 + h1f(b*11.3)*TAU)
+                  + 0.03*sin(u_time*3.2 + h1f(b* 7.1)*TAU);
+  return tint * (core + bloom) * tw;
+}
 
-  // Green lines
-  float lineY = uv.y * 96.0;
-  float lineSharp = pow(max(sin(lineY * TAU * 0.5) * 0.5 + 0.5, 0.0), 24.0);
-  float lineId = floor(lineY);
-  float lineActive = step(0.28, hash21(vec2(lineId * 4.1, 0.0)));
-  float lineLen = hash21(vec2(lineId * 7.2, 0.0));
-  float lineX = smoothstep(0.0, 0.085, uv.x - hash21(vec2(lineId * 2.8, 0.0)) * 0.38)
-              * smoothstep(1.0, 1.0 - lineLen * 0.52, uv.x);
-  col += vec3(0.04, 0.78, 0.24) * lineSharp * lineActive * lineX * 0.72;
+vec3 starField(vec2 uv) {
+  vec3 c = vec3(0.0);
+  c += starCell(uv,  13.0, 0.978, 0.000) * 4.6;
+  c += starCell(uv,  28.0, 0.960, 0.618) * 2.6;
+  c += starCell(uv,  56.0, 0.942, 1.618) * 1.5;
+  c += starCell(uv, 115.0, 0.928, 2.618) * 0.75;
+  c += starCell(uv, 230.0, 0.918, 3.618) * 0.32;
+  c += starCell(uv, 460.0, 0.910, 4.618) * 0.14;
 
-  // Red accents
-  float lineY2 = uv.y * 74.0 + 0.6;
-  float lineSharp2 = pow(max(sin(lineY2 * TAU * 0.48) * 0.5 + 0.5, 0.0), 20.0);
-  float lineId2 = floor(lineY2);
-  float lineActive2 = step(0.65, hash21(vec2(lineId2 * 5.4, 0.0)));
-  float lineX2 = smoothstep(0.0, 0.1, uv.x - hash21(vec2(lineId2 * 3.4, 0.0)) * 0.42)
-               * smoothstep(1.0, 0.58, uv.x);
-  col += vec3(0.72, 0.08, 0.05) * lineSharp2 * lineActive2 * lineX2 * 0.48;
-
-  // White fragments
-  float lineY3 = uv.y * 58.0 + 0.3;
-  float lineSharp3 = pow(max(sin(lineY3 * TAU * 0.46) * 0.5 + 0.5, 0.0), 17.0);
-  float lineId3 = floor(lineY3);
-  float lineActive3 = step(0.84, hash21(vec2(lineId3 * 8.1, 0.0)));
-  float lineX3 = smoothstep(0.0, 0.065, uv.x - hash21(vec2(lineId3 * 2.1, 0.0)) * 0.4)
-               * smoothstep(0.96, 0.45, uv.x);
-  col += vec3(0.82, 0.84, 0.80) * lineSharp3 * lineActive3 * lineX3 * 0.42;
-
-  // Stars
-  for (int i = 0; i < 4; i++) {
-    float sc = 13.0 + float(i) * 17.0;
-    vec2 cell = floor(uv * sc);
-    vec2 lc = fract(uv * sc) - 0.5;
-    float b = hash21(cell + float(i));
-    if (b > 0.915) {
-      float d = length(lc);
-      col += vec3(0.95, 0.98, 1.0) * exp(-d * d * 45.0) * (0.6 + b);
-    }
-  }
-  return col;
+  float band = exp(-pow((uv.y - 0.46 - uv.x*0.10) * 9.5, 2.0));
+  float nb   = vnoise(uv * 2.8 + vec2(0.3, 0.1));
+  c += vec3(0.0045, 0.0030, 0.0010) * band * nb * nb;
+  return c;
 }
 
 void main() {
-  vec2 res = u_res;
-  vec2 uv = gl_FragCoord.xy / res;
+  vec2  res = u_res;
+  vec2  uv  = gl_FragCoord.xy / res;
   float asp = res.x / res.y;
-  float t = u_time * 0.75;
+  float t   = u_time * DRIFT_SPEED;
 
   vec2 center = vec2(
-    0.5 + 0.16 * sin(t * 0.22) + 0.035 * sin(t * 0.085),
-    0.505 + 0.145 * sin(t * 0.16) + 0.03 * sin(t * 0.11)
+    0.50 + (0.22 * sin(t * 0.21) + 0.05 * sin(t * 0.083)),
+    0.52 + (0.18 * sin(t * 0.157 + 2.0) + 0.05 * sin(t * 0.117))
+  );
+  center += vec2(
+    0.026 * sin(t * 0.83) + 0.013 * sin(t * 1.31),
+    0.020 * sin(t * 1.03 + 1.0)
   );
 
-  float rh = HOLE_RADIUS;
-  vec2 p = (uv - center) * vec2(asp, 1.0);
-  float r = length(p);
-  vec2 dir = r > 1e-5 ? p / r : vec2(1.0, 0.0);
+  float rh     = HOLE_RADIUS;
+  float thetaE = LENS_STRENGTH;
 
-  // Strong lensing
-  float defl = LENS_STRENGTH / max(r, rh * 0.45);
+  vec2  p   = (uv - center) * vec2(asp, 1.0);
+  float r   = length(p);
+  vec2  dir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
-  vec3 col = vec3(0.0);
+  // weak-field α = θE²/r — wider Gaussian envelope so the warp ring is visible
+  float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 2.2);
+
+  vec3 sky;
   for (int i = 0; i < 3; i++) {
-    float k = 1.0 + (float(i) - 1.0) * 0.062;
-    vec2 sp = p - dir * defl * k;
-    vec2 suv = mirrorUV(center + sp / vec2(asp, 1.0));
-    col[i] = background(suv)[i];
+    float k   = 1.0 + (float(i) - 1.0) * 0.045;
+    vec2  sp  = p - dir * defl * k;
+    vec2  suv = mirrorUV(center + sp / vec2(asp, 1.0));
+    sky[i]    = starField(suv)[i];
   }
 
-  float shadow = smoothstep(rh * 0.98, rh * 1.03, r);
-  col *= shadow;
+  // soft horizon edge — no harsh white rim
+  float shadow = smoothstep(rh * 0.985, rh * 1.04, r);
+  sky *= shadow * smoothstep(rh, rh * 1.7, r);
 
-  // Photon ring
-  float ringR = rh * 1.155;
-  float ring = exp(-pow((r - ringR) / (rh * 0.058), 2.0));
-  col += vec3(0.35, 1.15, 0.65) * ring * 5.8 * shadow;
+  vec3 col = sky;
 
-  float ring2 = exp(-pow((r - rh * 1.37) / (rh * 0.048), 2.0));
-  col += vec3(0.7, 0.95, 1.1) * ring2 * 2.2 * shadow;
+  // photon ring — thin inner thread + soft outer falloff, warm-cool gradient
+  float ringInner = exp(-pow((r - rh * 1.075) / (rh * 0.012), 2.0));
+  float ringOuter = exp(-pow((r - rh * 1.105) / (rh * 0.055), 2.0));
+  vec3  ringTint  = mix(vec3(1.00, 0.86, 0.62), vec3(0.78, 0.84, 1.00),
+                        smoothstep(rh * 1.07, rh * 1.16, r));
+  col += ringTint * (ringInner * 0.55 + ringOuter * 0.32) * shadow;
 
-  // Vignette
-  col *= 1.0 - 0.88 * smoothstep(rh * 1.65, rh * 11.0, length(p));
+  // faint Einstein ring — subtle blue halo, no hard edge
+  float ering = exp(-pow((r - rh * 1.45) / (rh * 0.32), 2.0));
+  col += vec3(0.42, 0.55, 0.85) * ering * 0.035 * shadow;
 
-  col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.18));
+  float vr = length((uv - 0.5) * vec2(asp, 1.0));
+  col *= 1.0 - 0.50 * smoothstep(0.18, 1.0, vr);
+
+  col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
   fragColor = vec4(col, 1.0);
 }`;
 
-// ── Main Component ───────────────────────────────────────────────────────────
-export default function BlackHole() {
+function BlackHole() {
   const dotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bhCanvasRef = useRef<HTMLCanvasElement | null>(null);
-
   useDotMatrix(dotCanvasRef);
 
   useEffect(() => {
     const canvas = bhCanvasRef.current;
     if (!canvas) return;
-
     const gl = canvas.getContext("webgl2", {
       antialias: false,
       alpha: false,
       powerPreference: "high-performance",
       preserveDrawingBuffer: false,
     });
-
-    if (!gl) {
-      console.warn("WebGL2 not supported");
-      return;
-    }
+    if (!gl) { console.warn("WebGL2 not supported"); return; }
 
     let animId = 0;
-
     function resize() {
       const rect = canvas!.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
@@ -327,7 +341,6 @@ export default function BlackHole() {
       canvas!.height = Math.round(rect.height * dpr);
       gl!.viewport(0, 0, canvas!.width, canvas!.height);
     }
-
     resize();
     window.addEventListener("resize", resize);
 
@@ -335,9 +348,8 @@ export default function BlackHole() {
       const s = gl!.createShader(type)!;
       gl!.shaderSource(s, src);
       gl!.compileShader(s);
-      if (!gl!.getShaderParameter(s, gl!.COMPILE_STATUS)) {
+      if (!gl!.getShaderParameter(s, gl!.COMPILE_STATUS))
         throw new Error(gl!.getShaderInfoLog(s) || "shader compile error");
-      }
       return s;
     }
 
@@ -347,39 +359,32 @@ export default function BlackHole() {
       gl.attachShader(prog, mkShader(gl.VERTEX_SHADER, VS));
       gl.attachShader(prog, mkShader(gl.FRAGMENT_SHADER, FS));
       gl.linkProgram(prog);
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
         throw new Error(gl.getProgramInfoLog(prog) || "link error");
-      }
-    } catch (e) {
-      console.error("Shader error:", e);
-      return;
-    }
+    } catch (e) { console.error("Shader error:", e); return; }
 
     gl.useProgram(prog);
-
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER,
       new Float32Array([-1,-1, 1,-1, -1,1, 1,1]),
       gl.STATIC_DRAW);
-
     const ap = gl.getAttribLocation(prog, "a_pos");
     gl.enableVertexAttribArray(ap);
     gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
 
-    const uRes = gl.getUniformLocation(prog, "u_res");
+    const uRes  = gl.getUniformLocation(prog, "u_res");
     const uTime = gl.getUniformLocation(prog, "u_time");
-
     const t0 = performance.now();
 
     function loop() {
-      const t = (performance.now() - t0) / 1000;
+      const now = performance.now();
+      const t = (now - t0) / 1000;
       gl!.uniform2f(uRes, canvas!.width, canvas!.height);
       gl!.uniform1f(uTime, t);
       gl!.drawArrays(gl!.TRIANGLE_STRIP, 0, 4);
       animId = requestAnimationFrame(loop);
     }
-
     loop();
 
     return () => {
@@ -392,87 +397,58 @@ export default function BlackHole() {
 
   return (
     <>
-      {/* Dot matrix background */}
       <canvas
         ref={dotCanvasRef}
-        style={{
-          position: "fixed",
-          inset: 0,
-          width: "100%",
-          height: "100%",
-          display: "block",
-          zIndex: 0,
-        }}
+        style={{ position: "fixed", inset: 0, width: "100%", height: "100%", display: "block", zIndex: 0 }}
       />
-
-      {/* Black hole */}
       <div
         style={{
-          position: "fixed",
-          inset: 0,
-          display: "flex",
-          justifyContent: "center",
-          alignItems: "center",
-          zIndex: 1,
-          pointerEvents: "none",
+          position: "fixed", inset: 0, display: "flex",
+          justifyContent: "center", alignItems: "center",
+          zIndex: 1, pointerEvents: "none",
         }}
       >
         <main
           style={{
-            width: 720,
-            height: 500,
+            width: "min(820px, 92vw)",
+            height: "min(560px, 70vh)",
             position: "relative",
             background: "#000",
             overflow: "hidden",
             pointerEvents: "auto",
-            boxShadow: "0 0 80px rgba(0,0,0,0.9)",
+            boxShadow: "0 0 120px rgba(80,110,255,0.08)",
           }}
         >
           <canvas
             ref={bhCanvasRef}
             style={{ display: "block", width: "100%", height: "100%" }}
           />
-
-          {/* Labels */}
           <div
             style={{
-              position: "absolute",
-              bottom: 28,
-              left: "50%",
-              transform: "translateX(-50%)",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 8,
-              pointerEvents: "none",
-              userSelect: "none",
+              position: "absolute", bottom: 28, left: "50%",
+              transform: "translateX(-50%)", display: "flex",
+              flexDirection: "column", alignItems: "center", gap: 8,
+              pointerEvents: "none", userSelect: "none",
             }}
           >
-            <div style={{ width: 1, height: 20, background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.06))" }} />
-            <div style={{ fontFamily: "'Courier New',monospace", fontSize: 7, letterSpacing: "0.58em", color: "rgba(110,138,255,0.07)", textTransform: "uppercase", whiteSpace: "nowrap" }}>
+            <div style={{ width: 1, height: 20, background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.10))" }} />
+            <div style={{ fontFamily: "'Courier New',monospace", fontSize: 8, letterSpacing: "0.58em", color: "rgba(110,138,255,0.12)", textTransform: "uppercase", whiteSpace: "nowrap" }}>
               Gravitational Lensing · M87* · 6.5 × 10⁹ M☉
             </div>
           </div>
-
           <div
             style={{
-              position: "absolute",
-              top: 24,
-              left: 28,
-              fontFamily: "'Courier New',monospace",
-              fontSize: 7,
-              letterSpacing: "0.28em",
-              color: "rgba(120,88,255,0.07)",
-              textTransform: "uppercase",
-              pointerEvents: "none",
-              lineHeight: 2.2,
+              position: "absolute", top: 24, left: 28,
+              fontFamily: "'Courier New',monospace", fontSize: 8,
+              letterSpacing: "0.28em", color: "rgba(120,88,255,0.12)",
+              textTransform: "uppercase", pointerEvents: "none", lineHeight: 2.2,
             }}
           >
             <div>Schwarzschild · Kerr Metric</div>
-            <div style={{ color: "rgba(195,130,60,0.06)" }}>Accretion · Keplerian</div>
+            <div style={{ color: "rgba(195,130,60,0.10)" }}>Accretion · Keplerian</div>
             <div>Frame Dragging · On</div>
-            <div style={{ color: "rgba(90,130,255,0.06)" }}>Photon Sphere · 1.5 Rs</div>
-            <div style={{ color: "rgba(160,100,60,0.06)" }}>ISCO · 3 Rs</div>
+            <div style={{ color: "rgba(90,130,255,0.10)" }}>Photon Sphere · 1.5 Rs</div>
+            <div style={{ color: "rgba(160,100,60,0.10)" }}>ISCO · 3 Rs</div>
           </div>
         </main>
       </div>
