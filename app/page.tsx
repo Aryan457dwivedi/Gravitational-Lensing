@@ -189,24 +189,21 @@ precision highp float;
 in vec2 a_pos;
 void main(){ gl_Position = vec4(a_pos, 0., 1.); }`;
 
-// Ghostty-style: ambient Lissajous drift, tilted edge-on disk,
-// weak-field lensing (α = θE²/r), Keplerian streaks, doppler beaming.
-// No mouse uniforms — the hole lives and breathes on its own.
+// Pure lens preset — matches ghostty-blackhole "Pure lens" mode:
+// only gravitational lensing + event horizon shadow + razor photon ring.
+// No disk, no halo, no warm glow. The entire visual is the warped star field.
 const FS = `#version 300 es
 precision highp float;
 out vec4 fragColor;
 uniform vec2  u_res;
 uniform float u_time;
 
-#define PI  3.14159265358979
 #define TAU 6.28318530718
 
-// ── tunables (ghostty-blackhole parity) ──────────────────────────────────────
-const float HOLE_RADIUS  = 0.072;   // event horizon, fraction of canvas height
-const float LENS_STRENGTH = 0.220;  // Einstein radius
-const float DISK_GAIN    = 1.10;    // accretion disk brightness multiplier
-const float DISK_TILT    = 0.48;    // disk tilt, radians (edge-on feel)
-const float DRIFT_SPEED  = 1.0;     // Lissajous rate multiplier
+// ── tunables ─────────────────────────────────────────────────────────────────
+const float HOLE_RADIUS   = 0.068;  // event horizon (fraction of canvas height)
+const float LENS_STRENGTH = 0.260;  // Einstein radius — how far stars bend
+const float DRIFT_SPEED   = 1.0;    // Lissajous rate
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 float hash21(vec2 p) {
@@ -215,64 +212,39 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
+float h1f(float n) { return fract(sin(n) * 43758.5453); }
+
+// smooth value noise (for nebula band)
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
   return mix(
-    mix(hash21(i),              hash21(i + vec2(1,0)), f.x),
-    mix(hash21(i + vec2(0,1)), hash21(i + vec2(1,1)), f.x),
+    mix(hash21(i),             hash21(i + vec2(1,0)), f.x),
+    mix(hash21(i+vec2(0,1)),  hash21(i + vec2(1,1)), f.x),
     f.y);
 }
 
-// rotate 2-D vector by angle a
-vec2 rot2(vec2 v, float a) {
-  float c = cos(a), s = sin(a);
-  return vec2(c*v.x - s*v.y, s*v.x + c*v.y);
-}
-
-// mirror-repeat UV so lensed samples never run off-edge
+// mirror-repeat so lensed samples never run off-edge
 vec2 mirrorUV(vec2 u) { return 1.0 - abs(1.0 - mod(u, 2.0)); }
 
-// doppler beaming: q.x < 0 → approaching → bright-blue
-// returns 0.0 (receding) … 1.0 (approaching)
-float doppler(vec2 q, float r) {
-  return smoothstep(1.0, -1.0, q.x / max(r, 1e-5));
-}
-
-// blackbody disk palette matching ghostty-blackhole exactly:
-//   approaching side → blue-white, receding/outer → orange-red
-vec3 diskPalette(float heat) {
-  vec3 cool = vec3(1.00, 0.38, 0.08);
-  vec3 mid  = vec3(1.00, 0.80, 0.45);
-  vec3 hot  = vec3(0.85, 0.90, 1.00);
-  return heat < 0.5
-    ? mix(cool, mid, heat * 2.0)
-    : mix(mid,  hot, heat * 2.0 - 1.0);
-}
-
-// ── star field sampled by the lensed UV ──────────────────────────────────────
-// We use the dot-matrix canvas as background "sky."
-// Since we're in a WebGL canvas (not a terminal), we synthesise a sparse
-// star field instead — same role as iChannel0 in ghostty-blackhole.
-float h1f(float n){ return fract(sin(n)*43758.5453); }
-
+// ── sparse star field (background "sky" being lensed) ────────────────────────
 vec3 starCell(vec2 uv, float sc, float thr, float seed) {
   vec2 cell = floor(uv * sc);
   vec2 lc   = fract(uv * sc) - 0.5;
   float b   = hash21(cell + seed);
   if (b < thr) return vec3(0.0);
-  vec2 d    = lc - (vec2(hash21(cell + seed*0.31), hash21(cell + seed*0.57)) - 0.5)*0.7;
+  vec2  d    = lc - (vec2(hash21(cell + seed*0.31), hash21(cell + seed*0.57)) - 0.5) * 0.7;
   float dist = length(d);
   float sz   = 0.001 + pow(b, 5.0) * 0.012;
-  float lum  = pow(max(h1f(b*7.31+0.1), 0.001), -1.0/1.35) * 0.018;
-  // spectral tint: brighter → bluer
-  vec3 tint  = b > 0.97 ? vec3(0.80,0.88,1.00)
-             : b > 0.94 ? vec3(0.96,0.97,1.00)
-             :             vec3(1.00,0.95,0.85);
+  float lum  = pow(max(h1f(b * 7.31 + 0.1), 0.001), -1.0/1.35) * 0.018;
+  vec3  tint = b > 0.97 ? vec3(0.78, 0.88, 1.00)   // blue-white O/B
+             : b > 0.94 ? vec3(0.96, 0.97, 1.00)   // white A
+             :             vec3(1.00, 0.95, 0.85);  // warm G/K
   float core  = exp(-dist*dist / (sz*sz*0.18) * 32.0) * lum * 28.0;
-  float bloom = exp(-dist*dist / (sz*sz*6.0)) * lum * 0.7;
-  float tw    = 0.90 + 0.07*sin(u_time*1.3 + h1f(b*11.3)*TAU)
-                     + 0.03*sin(u_time*3.2 + h1f(b*7.1)*TAU);
+  float bloom = exp(-dist*dist / (sz*sz * 6.0)) * lum * 0.7;
+  // gentle twinkle
+  float tw = 0.90 + 0.07*sin(u_time*1.3 + h1f(b*11.3)*TAU)
+                  + 0.03*sin(u_time*3.2 + h1f(b* 7.1)*TAU);
   return tint * (core + bloom) * tw;
 }
 
@@ -282,47 +254,46 @@ vec3 starField(vec2 uv) {
   c += starCell(uv,  28.0, 0.974, 0.618) * 2.3;
   c += starCell(uv,  56.0, 0.960, 1.618) * 1.3;
   c += starCell(uv, 115.0, 0.948, 2.618) * 0.6;
-  // faint milky nebula band
-  float band = exp(-pow((uv.y - 0.45 - uv.x*0.10)*10.0, 2.0));
-  float nb   = vnoise(uv*2.8 + vec2(0.3,0.1));
-  c += vec3(0.003, 0.002, 0.001) * band * nb * nb;
+  c += starCell(uv, 230.0, 0.940, 3.618) * 0.25; // faint dust stars
+  // faint milky-way nebula streak
+  float band = exp(-pow((uv.y - 0.46 - uv.x*0.10) * 10.5, 2.0));
+  float nb   = vnoise(uv * 2.8 + vec2(0.3, 0.1));
+  c += vec3(0.0028, 0.0018, 0.0006) * band * nb * nb;
   return c;
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────
 void main() {
-  vec2  res  = u_res;
-  vec2  uv   = gl_FragCoord.xy / res;
-  float asp  = res.x / res.y;
-  float t    = u_time * DRIFT_SPEED;
+  vec2  res = u_res;
+  vec2  uv  = gl_FragCoord.xy / res;
+  float asp = res.x / res.y;
+  float t   = u_time * DRIFT_SPEED;
 
-  // ── Lissajous drift (self-contained, ghostty-blackhole style) ────────────
-  // Hole stays in the upper-centre region of the canvas, drifts slowly
-  // on incommensurate frequencies so it never repeats.
+  // ── Lissajous drift — incommensurate frequencies, never repeats ──────────
   vec2 center = vec2(
     0.50 + (0.20 * sin(t * 0.21) + 0.04 * sin(t * 0.083)),
     0.52 + (0.16 * sin(t * 0.157 + 2.0) + 0.04 * sin(t * 0.117))
   );
-  // restlessness wobble
   center += vec2(
     0.022 * sin(t * 0.83) + 0.011 * sin(t * 1.31),
     0.016 * sin(t * 1.03 + 1.0)
   );
 
-  float rh     = HOLE_RADIUS;          // event horizon radius (screen-height units)
-  float thetaE = LENS_STRENGTH;        // Einstein radius
+  float rh     = HOLE_RADIUS;
+  float thetaE = LENS_STRENGTH;
 
-  // aspect-corrected offset from hole centre
-  vec2  p = (uv - center) * vec2(asp, 1.0);
-  float r = length(p);
+  // aspect-corrected frame centred on hole
+  vec2  p   = (uv - center) * vec2(asp, 1.0);
+  float r   = length(p);
   vec2  dir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
   // ── gravitational lensing — weak-field α = θE²/r ─────────────────────────
-  // Gaussian window: far field stays readable, near field flips for
-  // the mirrored secondary image a real Schwarzschild lens produces.
+  // Gaussian window keeps far field readable; inside Einstein radius the
+  // mapping flips, giving the mirrored secondary image of a real lens.
   float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 4.0);
 
   // 3-channel chromatic aberration: blue bends slightly more than red
+  // (identical to ghostty-blackhole's per-channel loop)
   vec3 sky;
   for (int i = 0; i < 3; i++) {
     float k   = 1.0 + (float(i) - 1.0) * 0.035;
@@ -331,65 +302,27 @@ void main() {
     sky[i]    = starField(suv)[i];
   }
 
-  // ── event horizon: hard shadow ────────────────────────────────────────────
+  // ── event horizon — hard shadow disc ─────────────────────────────────────
+  // 1.03 feather matches ghostty-blackhole exactly.
+  // Second smoothstep fades stars that fall into the deep-shadow zone
+  // (stops the ring from having a harsh inner clip).
   float shadow = smoothstep(rh, rh * 1.03, r);
-  sky *= shadow * smoothstep(rh, rh * 1.55, r);
+  sky *= shadow * smoothstep(rh, rh * 1.50, r);
 
   vec3 col = sky;
 
-  // ── accretion disk — tilted, near edge-on ────────────────────────────────
-  vec2 pd = rot2(p, DISK_TILT);
-  // squash y → disk seen near edge-on (ghostty: pd.y / 0.30)
-  vec2  q  = vec2(pd.x, pd.y / 0.28);
-  float rd = length(q);
-
-  float rin  = rh * 1.42;
-  float rout = rh * 4.40;
-  float band = smoothstep(rin, rin * 1.28, rd)
-             * (1.0 - smoothstep(rout * 0.52, rout, rd));
-
-  if (band > 0.001) {
-    float ang = atan(q.y, q.x);
-    // Keplerian: inner orbits faster
-    float kep = pow(rin / rd, 1.5);
-    // gravitational time dilation: inner orbits appear to slow/freeze
-    float redshift = sqrt(clamp(1.0 - rh / rd, 0.05, 1.0));
-    float swirlA = ang + rd * 22.0 - t * kep * 2.5 * redshift;
-
-    float streaks = vnoise(vec2(rd * 68.0, swirlA * 3.1)) * 0.65
-                  + vnoise(vec2(rd * 23.0, swirlA * 1.6 + 7.0)) * 0.35;
-    streaks = 0.35 + 0.9 * streaks * streaks;
-
-    float dop  = doppler(q, rd);              // 0 = receding, 1 = approaching
-    float emit = pow(rin / rd, 2.2);          // hotter at inner edge
-    float heat = clamp(0.85*dop + 0.45*(rin/rd) - 0.15, 0.0, 1.0);
-    float gain = mix(0.18, 2.4, dop * dop);   // relativistic beaming factor
-
-    // occlusion: half nearer the viewer passes in front of the shadow disc
-    float front = smoothstep(-0.004, 0.004, pd.y);
-    float occl  = mix(shadow, 1.0, front);
-
-    col += diskPalette(heat) * (DISK_GAIN * band * streaks * emit * gain * occl);
-  }
-
-  // ── lensed image of disk's far side — faint circular halo ────────────────
-  float halo = exp(-pow((r - rh * 1.78) / (rh * 0.52), 2.0));
-  float hdop = doppler(rot2(p, DISK_TILT), r);
-  col += diskPalette(0.45 + 0.4*hdop) * halo * mix(0.05, 0.50, hdop) * shadow;
-
-  // ── photon ring: tight gaussian, warm white ───────────────────────────────
-  float ring = exp(-pow((r - rh * 1.15) / (rh * 0.09), 2.0));
-  col += vec3(1.0, 0.88, 0.70) * ring * 1.5 * shadow;
-
-  // ── ambient warm glow so the hole reads as mass, not a hole ──────────────
-  col += vec3(1.0, 0.55, 0.25) * 0.028 * exp(-pow(r / (rh * 3.4), 2.0)) * shadow;
+  // ── photon ring — razor-thin, pure white ─────────────────────────────────
+  // Width 0.055*rh gives a single-pixel-ish thread at typical canvas sizes.
+  // 1.5× brightness keeps it visible without blooming into the star field.
+  float ring = exp(-pow((r - rh * 1.14) / (rh * 0.055), 2.0));
+  col += vec3(1.0, 0.96, 0.90) * ring * 1.5 * shadow;
 
   // ── vignette ─────────────────────────────────────────────────────────────
   float vr = length((uv - 0.5) * vec2(asp, 1.0));
-  col *= 1.0 - 0.55 * smoothstep(0.20, 1.0, vr);
+  col *= 1.0 - 0.50 * smoothstep(0.18, 1.0, vr);
 
   // gamma
-  col = pow(clamp(col, 0.0, 1.0), vec3(1.0/2.2));
+  col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
 
   fragColor = vec4(col, 1.0);
 }`;
