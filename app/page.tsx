@@ -1,17 +1,6 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+"use client";
 
-export const Route = createFileRoute("/")({
-  head: () => ({
-    meta: [
-      { title: "Black Hole · Gravitational Lensing" },
-      { name: "description", content: "Real-time WebGL gravitational lensing visualization." },
-      { property: "og:title", content: "Black Hole · Gravitational Lensing" },
-      { property: "og:description", content: "Real-time WebGL gravitational lensing visualization." },
-    ],
-  }),
-  component: BlackHole,
-});
+import { useEffect, useRef } from "react";
 
 // ── Dot Matrix Background ─────────────────────────────────────────────────────
 function useDotMatrix(canvasRef: React.RefObject<HTMLCanvasElement | null>) {
@@ -282,8 +271,8 @@ void main() {
   float r   = length(p);
   vec2  dir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
-  // weak-field α = θE²/r — wider Gaussian envelope so the warp ring is visible
-  float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 2.2);
+  // High gaussian exponent keeps deflection tight near hole only
+  float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 18.0);
 
   vec3 sky;
   for (int i = 0; i < 3; i++) {
@@ -293,22 +282,15 @@ void main() {
     sky[i]    = starField(suv)[i];
   }
 
-  // soft horizon edge — no harsh white rim
-  float shadow = smoothstep(rh * 0.985, rh * 1.04, r);
-  sky *= shadow * smoothstep(rh, rh * 1.7, r);
+  // Hard shadow only — smoothstep(rh, rh*1.7) was the white glow dome
+  float shadow = smoothstep(rh * 0.985, rh * 1.02, r);
+  sky *= shadow;
 
   vec3 col = sky;
 
-  // photon ring — thin inner thread + soft outer falloff, warm-cool gradient
-  float ringInner = exp(-pow((r - rh * 1.075) / (rh * 0.012), 2.0));
-  float ringOuter = exp(-pow((r - rh * 1.105) / (rh * 0.055), 2.0));
-  vec3  ringTint  = mix(vec3(1.00, 0.86, 0.62), vec3(0.78, 0.84, 1.00),
-                        smoothstep(rh * 1.07, rh * 1.16, r));
-  col += ringTint * (ringInner * 0.55 + ringOuter * 0.32) * shadow;
-
-  // faint Einstein ring — subtle blue halo, no hard edge
-  float ering = exp(-pow((r - rh * 1.45) / (rh * 0.32), 2.0));
-  col += vec3(0.42, 0.55, 0.85) * ering * 0.035 * shadow;
+  // Thin photon ring — faint, cool, no bloom
+  float ringInner = exp(-pow((r - rh * 1.06) / (rh * 0.010), 2.0));
+  col += vec3(0.50, 0.60, 0.75) * ringInner * 0.20 * shadow;
 
   float vr = length((uv - 0.5) * vec2(asp, 1.0));
   col *= 1.0 - 0.50 * smoothstep(0.18, 1.0, vr);
@@ -317,7 +299,7 @@ void main() {
   fragColor = vec4(col, 1.0);
 }`;
 
-function BlackHole() {
+export default function BlackHole() {
   const dotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bhCanvasRef = useRef<HTMLCanvasElement | null>(null);
   useDotMatrix(dotCanvasRef);
@@ -378,8 +360,7 @@ function BlackHole() {
     const t0 = performance.now();
 
     function loop() {
-      const now = performance.now();
-      const t = (now - t0) / 1000;
+      const t = (performance.now() - t0) / 1000;
       gl!.uniform2f(uRes, canvas!.width, canvas!.height);
       gl!.uniform1f(uTime, t);
       gl!.drawArrays(gl!.TRIANGLE_STRIP, 0, 4);
