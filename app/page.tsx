@@ -191,10 +191,11 @@ precision highp float;
 out vec4 fragColor;
 uniform vec2  u_res;
 uniform float u_time;
+uniform vec2  u_mouse;
 #define TAU 6.28318530718
 
 const float HOLE_RADIUS   = 0.085;
-const float LENS_STRENGTH = 0.345;
+const float LENS_STRENGTH = 0.520;
 const float DRIFT_SPEED   = 1.0;
 
 float hash21(vec2 p) {
@@ -206,11 +207,9 @@ float h1f(float n) { return fract(sin(n) * 43758.5453); }
 
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash21(i),            hash21(i + vec2(1,0)), f.x),
-    mix(hash21(i+vec2(0,1)),  hash21(i + vec2(1,1)), f.x),
-    f.y);
+  f = f*f*(3.0-2.0*f);
+  return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),
+             mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);
 }
 
 vec2 mirrorUV(vec2 u) { return 1.0 - abs(1.0 - mod(u, 2.0)); }
@@ -243,9 +242,25 @@ vec3 starField(vec2 uv) {
   c += starCell(uv, 230.0, 0.918, 3.618) * 0.32;
   c += starCell(uv, 460.0, 0.910, 4.618) * 0.14;
 
-  float band = exp(-pow((uv.y - 0.46 - uv.x*0.10) * 9.5, 2.0));
-  float nb   = vnoise(uv * 2.8 + vec2(0.3, 0.1));
-  c += vec3(0.0045, 0.0030, 0.0010) * band * nb * nb;
+  // Galactic centre — denser star cluster, no glow blob
+  float gc = exp(-pow(length((uv - vec2(0.62, 0.44)) * vec2(1.6, 1.0)) / 0.18, 2.0));
+  c += starCell(uv,  22.0, 0.920, 5.100) * gc * 5.5;
+  c += starCell(uv,  48.0, 0.890, 6.200) * gc * 3.2;
+  c += starCell(uv, 100.0, 0.860, 7.300) * gc * 1.8;
+
+  // Interstellar dust — higher frequencies only to avoid gradient look
+  // starMask computed before gc stars to avoid blue circle patch
+  float baseLum = dot(c - (starCell(uv,22.0,0.920,5.100)*gc*5.5 + starCell(uv,48.0,0.890,6.200)*gc*3.2 + starCell(uv,100.0,0.860,7.300)*gc*1.8), vec3(0.2126,0.7152,0.0722));
+  float starMask = 1.0 - smoothstep(0.0, 0.04, max(baseLum, 0.0));
+  float dust1 = vnoise(uv * 4.1 + vec2(2.3, 0.7));
+  float dust2 = vnoise(uv * 7.8 + vec2(0.5, 4.1));
+  float dust3 = vnoise(uv * 14.0 + vec2(6.2, 1.9));
+  float dust  = dust1 * 0.40 + dust2 * 0.38 + dust3 * 0.22;
+  dust = pow(dust, 3.2);
+  float arm = exp(-pow((uv.y - 0.52 - uv.x * 0.15) * 6.5, 2.0)) * 0.7
+            + exp(-pow((uv.y - 0.35 + uv.x * 0.08) * 9.0, 2.0)) * 0.3;
+  c += vec3(0.0042, 0.0024, 0.0006) * dust * arm * starMask;
+
   return c;
 }
 
@@ -255,14 +270,9 @@ void main() {
   float asp = res.x / res.y;
   float t   = u_time * DRIFT_SPEED;
 
-  vec2 center = vec2(
-    0.50 + (0.22 * sin(t * 0.21) + 0.05 * sin(t * 0.083)),
-    0.52 + (0.18 * sin(t * 0.157 + 2.0) + 0.05 * sin(t * 0.117))
-  );
-  center += vec2(
-    0.026 * sin(t * 0.83) + 0.013 * sin(t * 1.31),
-    0.020 * sin(t * 1.03 + 1.0)
-  );
+  // Hole follows mouse with idle drift fallback
+  // u_mouse.z encodes idle amount (passed from JS)
+  vec2 center = vec2(u_mouse.x, 1.0 - u_mouse.y);
 
   float rh     = HOLE_RADIUS;
   float thetaE = LENS_STRENGTH;
@@ -272,7 +282,7 @@ void main() {
   vec2  dir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
   // High gaussian exponent keeps deflection tight near hole only
-  float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 18.0);
+  float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 80.0);
 
   vec3 sky;
   for (int i = 0; i < 3; i++) {
@@ -282,17 +292,19 @@ void main() {
     sky[i]    = starField(suv)[i];
   }
 
-  // Hard shadow only — smoothstep(rh, rh*1.7) was the white glow dome
-  float shadow = smoothstep(rh * 0.985, rh * 1.02, r);
-  sky *= shadow;
+  // AA shadow
+  float fw     = fwidth(r);
+  float shadow = smoothstep(rh - fw, rh + fw, r);
+  // Dark absorption zone just outside horizon — kills any lensed star
+  // brightness that creates the white ring artifact
+  float absorb = smoothstep(rh, rh * 1.08, r);
+  sky *= shadow * absorb;
 
   vec3 col = sky;
 
-  // Thin photon ring — faint, cool, no bloom
-  float ringInner = exp(-pow((r - rh * 1.06) / (rh * 0.010), 2.0));
-  col += vec3(0.50, 0.60, 0.75) * ringInner * 0.20 * shadow;
-
   float vr = length((uv - 0.5) * vec2(asp, 1.0));
+
+
   col *= 1.0 - 0.50 * smoothstep(0.18, 1.0, vr);
 
   col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
@@ -317,10 +329,9 @@ export default function BlackHole() {
 
     let animId = 0;
     function resize() {
-      const rect = canvas!.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
-      canvas!.width = Math.round(rect.width * dpr);
-      canvas!.height = Math.round(rect.height * dpr);
+      canvas!.width  = Math.round(window.innerWidth  * dpr);
+      canvas!.height = Math.round(window.innerHeight * dpr);
       gl!.viewport(0, 0, canvas!.width, canvas!.height);
     }
     resize();
@@ -355,14 +366,52 @@ export default function BlackHole() {
     gl.enableVertexAttribArray(ap);
     gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 0, 0);
 
-    const uRes  = gl.getUniformLocation(prog, "u_res");
-    const uTime = gl.getUniformLocation(prog, "u_time");
+    const uRes   = gl.getUniformLocation(prog, "u_res");
+    const uTime  = gl.getUniformLocation(prog, "u_time");
+    const uMouse = gl.getUniformLocation(prog, "u_mouse");
     const t0 = performance.now();
 
+    // Mouse position in 0..1 UV, starts centred
+    let mouseX = 0.5, mouseY = 0.5;
+    let smX = 0.5, smY = 0.5;
+    let lastMoveTime = performance.now();
+
+    const onMouse = (e: MouseEvent) => {
+      mouseX = e.clientX / window.innerWidth;
+      mouseY = e.clientY / window.innerHeight;
+      lastMoveTime = performance.now();
+    };
+    const onTouch = (e: TouchEvent) => {
+      mouseX = e.touches[0].clientX / window.innerWidth;
+      mouseY = e.touches[0].clientY / window.innerHeight;
+      lastMoveTime = performance.now();
+    };
+    document.addEventListener("mousemove", onMouse);
+    document.addEventListener("touchmove", onTouch, { passive: true });
+
     function loop() {
-      const t = (performance.now() - t0) / 1000;
+      const now = performance.now();
+      const t = (now - t0) / 1000;
+      const idleSecs = (now - lastMoveTime) / 1000;
+
+      // After 2s idle, blend toward a slow Lissajous drift
+      let targetX = mouseX, targetY = mouseY;
+      if (idleSecs > 2.0) {
+        const blend = Math.min((idleSecs - 2.0) / 3.0, 1.0); // 3s fade-in
+        const driftX = 0.50 + 0.22 * Math.sin(t * 0.21) + 0.04 * Math.sin(t * 0.083);
+        const driftY = 0.50 + 0.16 * Math.sin(t * 0.157 + 2.0) + 0.03 * Math.sin(t * 0.117);
+        targetX = mouseX + (driftX - mouseX) * blend;
+        targetY = mouseY + (driftY - mouseY) * blend;
+      }
+
+      // Smooth follow
+      const alpha = 1 - Math.pow(0.04, 1 / 60);
+      smX += (targetX - smX) * alpha;
+      smY += (targetY - smY) * alpha;
+
       gl!.uniform2f(uRes, canvas!.width, canvas!.height);
       gl!.uniform1f(uTime, t);
+      gl!.uniform2f(uMouse, smX, smY);
       gl!.drawArrays(gl!.TRIANGLE_STRIP, 0, 4);
       animId = requestAnimationFrame(loop);
     }
@@ -371,6 +420,8 @@ export default function BlackHole() {
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener("resize", resize);
+      document.removeEventListener("mousemove", onMouse);
+      document.removeEventListener("touchmove", onTouch);
       gl.deleteProgram(prog);
       gl.deleteBuffer(buf);
     };
@@ -382,57 +433,15 @@ export default function BlackHole() {
         ref={dotCanvasRef}
         style={{ position: "fixed", inset: 0, width: "100%", height: "100%", display: "block", zIndex: 0 }}
       />
-      <div
+      <canvas
+        ref={bhCanvasRef}
         style={{
-          position: "fixed", inset: 0, display: "flex",
-          justifyContent: "center", alignItems: "center",
-          zIndex: 1, pointerEvents: "none",
+          position: "fixed", inset: 0,
+          width: "100%", height: "100%",
+          display: "block", zIndex: 1,
+          cursor: "none",
         }}
-      >
-        <main
-          style={{
-            width: "min(820px, 92vw)",
-            height: "min(560px, 70vh)",
-            position: "relative",
-            background: "#000",
-            overflow: "hidden",
-            pointerEvents: "auto",
-            boxShadow: "0 0 120px rgba(80,110,255,0.08)",
-          }}
-        >
-          <canvas
-            ref={bhCanvasRef}
-            style={{ display: "block", width: "100%", height: "100%" }}
-          />
-          <div
-            style={{
-              position: "absolute", bottom: 28, left: "50%",
-              transform: "translateX(-50%)", display: "flex",
-              flexDirection: "column", alignItems: "center", gap: 8,
-              pointerEvents: "none", userSelect: "none",
-            }}
-          >
-            <div style={{ width: 1, height: 20, background: "linear-gradient(to bottom,transparent,rgba(110,138,255,0.10))" }} />
-            <div style={{ fontFamily: "'Courier New',monospace", fontSize: 8, letterSpacing: "0.58em", color: "rgba(110,138,255,0.12)", textTransform: "uppercase", whiteSpace: "nowrap" }}>
-              Gravitational Lensing · M87* · 6.5 × 10⁹ M☉
-            </div>
-          </div>
-          <div
-            style={{
-              position: "absolute", top: 24, left: 28,
-              fontFamily: "'Courier New',monospace", fontSize: 8,
-              letterSpacing: "0.28em", color: "rgba(120,88,255,0.12)",
-              textTransform: "uppercase", pointerEvents: "none", lineHeight: 2.2,
-            }}
-          >
-            <div>Schwarzschild · Kerr Metric</div>
-            <div style={{ color: "rgba(195,130,60,0.10)" }}>Accretion · Keplerian</div>
-            <div>Frame Dragging · On</div>
-            <div style={{ color: "rgba(90,130,255,0.10)" }}>Photon Sphere · 1.5 Rs</div>
-            <div style={{ color: "rgba(160,100,60,0.10)" }}>ISCO · 3 Rs</div>
-          </div>
-        </main>
-      </div>
+      />
     </>
   );
 }
