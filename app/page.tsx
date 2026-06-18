@@ -88,35 +88,23 @@ vec3 starField(vec2 uv) {
   c += starCell(uv,  56.0, 0.942, 1.618) * 1.5;
   c += starCell(uv, 115.0, 0.928, 2.618) * 0.75;
   c += starCell(uv, 230.0, 0.918, 3.618) * 0.32;
-  c += starCell(uv, 460.0, 0.910, 4.618) * 0.14;
-  c += starCell(uv, 820.0, 0.905, 5.500) * 0.07;  // ultra-fine dust stars
   c += starCell(uv,  18.0, 0.990, 6.900) * 7.2;   // rare giant stars
 
-  // Second sparse galactic cluster — upper left
-  float gc2 = exp(-pow(length((uv - vec2(0.22, 0.28)) * vec2(1.4, 1.0)) / 0.14, 2.0));
-  c += starCell(uv,  18.0, 0.930, 8.100) * gc2 * 4.2;
-  c += starCell(uv,  40.0, 0.900, 9.200) * gc2 * 2.5;
-
-  // Galactic centre — denser star cluster, no glow blob
+  // Galactic centre cluster
   float gc = exp(-pow(length((uv - vec2(0.62, 0.44)) * vec2(1.6, 1.0)) / 0.18, 2.0));
-  c += starCell(uv,  22.0, 0.920, 5.100) * gc * 5.5;
-  c += starCell(uv,  48.0, 0.890, 6.200) * gc * 3.2;
-  c += starCell(uv, 100.0, 0.860, 7.300) * gc * 1.8;
+  c += starCell(uv,  22.0, 0.910, 5.100) * (1.0 + gc * 4.5);
+  c += starCell(uv,  55.0, 0.880, 6.200) * (0.4 + gc * 2.8);
 
   // Interstellar dust
-  float baseLum = dot(c - (starCell(uv,22.0,0.920,5.100)*gc*5.5 + starCell(uv,48.0,0.890,6.200)*gc*3.2 + starCell(uv,100.0,0.860,7.300)*gc*1.8), vec3(0.2126,0.7152,0.0722));
-  float starMask = 1.0 - smoothstep(0.0, 0.04, max(baseLum, 0.0));
+  float lum     = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float starMask = 1.0 - smoothstep(0.0, 0.06, lum);
   float dust1 = vnoise(uv * 4.1 + vec2(2.3, 0.7));
   float dust2 = vnoise(uv * 7.8 + vec2(0.5, 4.1));
   float dust3 = vnoise(uv * 14.0 + vec2(6.2, 1.9));
-  float dust  = dust1 * 0.40 + dust2 * 0.38 + dust3 * 0.22;
-  dust = pow(dust, 4.5);
-  // Three arm bands + new upper-left region near second cluster
+  float dust  = pow(dust1 * 0.40 + dust2 * 0.38 + dust3 * 0.22, 4.5);
   float arm = exp(-pow((uv.y - 0.52 - uv.x * 0.15) * 9.5,  2.0)) * 0.70
-            + exp(-pow((uv.y - 0.35 + uv.x * 0.08) * 12.0,  2.0)) * 0.30
-            + exp(-pow((uv.y - 0.88 + uv.x * 0.05) * 6.5,   2.0)) * 0.60
-            + exp(-pow((uv.y - 0.28 + uv.x * 0.20) * 10.0,  2.0))
-            * exp(-pow((uv.x - 0.22) * 5.5, 2.0)) * 0.80; // upper-left patch
+            + exp(-pow((uv.y - 0.35 + uv.x * 0.08) * 12.0, 2.0)) * 0.30
+            + exp(-pow((uv.y - 0.88 + uv.x * 0.05) * 6.5,  2.0)) * 0.60;
   c += vec3(0.0148, 0.0084, 0.0020) * dust * arm * starMask;
 
   return c;
@@ -139,16 +127,12 @@ void main() {
   float r   = length(p);
   vec2  dir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
-  // Clean uniform deflection — naturally circular
+  // Sample starField 3 times for chromatic aberration (one per channel)
   float defl = (thetaE * thetaE / max(r, 1e-4)) * exp(-r * r * 80.0);
-
   vec3 sky;
-  for (int i = 0; i < 3; i++) {
-    float k   = 1.0 + (float(i) - 1.0) * 0.045;
-    vec2  sp  = p - dir * defl * k;
-    vec2  suv = mirrorUV(center + sp / vec2(asp, 1.0));
-    sky[i]    = starField(suv)[i];
-  }
+  sky.r = starField(mirrorUV(center + (p - dir * defl * 1.045) / vec2(asp,1.0))).r;
+  sky.g = starField(mirrorUV(center + (p - dir * defl * 1.000) / vec2(asp,1.0))).g;
+  sky.b = starField(mirrorUV(center + (p - dir * defl * 0.955) / vec2(asp,1.0))).b;
 
   // AA shadow
   float fw     = fwidth(r);
